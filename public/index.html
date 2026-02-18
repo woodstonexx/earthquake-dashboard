@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>緊急地震速報モニター</title>
+
+  <!-- Socket.IO クライアント（CDN） -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    /* ============================================================
+       リセット・基本スタイル
+    ============================================================ */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --bg-main:    #0a0e1a;
+      --bg-card:    #141928;
+      --bg-header:  #0d1220;
+      --color-text: #e8eaf0;
+      --color-mute: #7a8099;
+      --color-accent: #4a9eff;
+
+      /* 震度カラー */
+      --color-low:    #2a2e42;   /* 震度3以下：グレー系 */
+      --color-mid:    #7a6200;   /* 震度4：黄色系 */
+      --color-high:   #8a3a00;   /* 震度5弱以上：オレンジ系 */
+      --color-danger: #8a0000;   /* 震度6弱以上：赤系 */
+      --color-eew:    #9b0000;   /* 緊急地震速報（警報）：赤 */
+
+      --font: 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Meiryo', sans-serif;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg-main);
+      color: var(--color-text);
+      font-family: var(--font);
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    /* ============================================================
+       レイアウト
+    ============================================================ */
+    .app {
+      max-width: 700px;
+      margin: 0 auto;
+      padding: 0 12px 40px;
+    }
+
+    /* ============================================================
+       ヘッダー
+    ============================================================ */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 0 12px;
+      border-bottom: 1px solid #1e2540;
+      position: sticky;
+      top: 0;
+      background: var(--bg-main);
+      z-index: 100;
+    }
+
+    .header__title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--color-accent);
+    }
+
+    .header__clock {
+      font-size: 1.05rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-mute);
+      letter-spacing: 0.05em;
+    }
+
+    /* ============================================================
+       セクション共通
+    ============================================================ */
+    .section-label {
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+      color: var(--color-mute);
+      text-transform: uppercase;
+      margin: 20px 0 8px;
+    }
+
+    /* ============================================================
+       最新イベントカード
+    ============================================================ */
+    .latest-card {
+      border-radius: 8px;
+      padding: 20px;
+      transition: background 0.4s ease;
+      border: 1px solid transparent;
+    }
+
+    /* 待機中（初期状態） */
+    .latest-card--idle {
+      background: var(--bg-card);
+      border-color: #1e2540;
+    }
+
+    /* 緊急地震速報（警報） */
+    .latest-card--eew {
+      background: var(--color-eew);
+      border-color: #ff4040;
+      animation: eew-flash 0.8s ease-in-out infinite alternate;
+    }
+
+    @keyframes eew-flash {
+      from { border-color: #ff4040; box-shadow: 0 0 0 0 rgba(255,40,40,0); }
+      to   { border-color: #ff8888; box-shadow: 0 0 18px 4px rgba(255,40,40,0.45); }
+    }
+
+    /* 震度別カード背景 */
+    .latest-card--low    { background: var(--color-low);    border-color: #3a4060; }
+    .latest-card--mid    { background: var(--color-mid);    border-color: #c8a800; }
+    .latest-card--high   { background: var(--color-high);   border-color: #e06000; }
+    .latest-card--danger { background: var(--color-danger); border-color: #e00000; }
+
+    /* EEW（警報）レイアウト */
+    .eew-label {
+      font-size: 2rem;
+      font-weight: 900;
+      letter-spacing: 0.06em;
+      text-align: center;
+      color: #ffffff;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.5);
+      line-height: 1.2;
+    }
+
+    .eew-message {
+      text-align: center;
+      font-size: 1rem;
+      color: #ffcccc;
+      margin-top: 8px;
+    }
+
+    .eew-time {
+      text-align: center;
+      font-size: 0.8rem;
+      color: #ff9999;
+      margin-top: 6px;
+    }
+
+    /* 地震情報レイアウト */
+    .eq-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 12px;
+    }
+
+    .eq-name {
+      font-size: 1.4rem;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .eq-scale-badge {
+      font-size: 1rem;
+      font-weight: 700;
+      background: rgba(255,255,255,0.15);
+      border-radius: 6px;
+      padding: 4px 12px;
+      white-space: nowrap;
+      margin-left: 12px;
+      flex-shrink: 0;
+    }
+
+    .eq-scale-badge span {
+      font-size: 1.6rem;
+      display: block;
+      line-height: 1;
+    }
+
+    .eq-meta {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px 16px;
+      margin-top: 8px;
+    }
+
+    .eq-meta__item {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .eq-meta__label {
+      font-size: 0.7rem;
+      color: rgba(255,255,255,0.55);
+      letter-spacing: 0.05em;
+    }
+
+    .eq-meta__value {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    /* 津波情報バッジ */
+    .tsunami-badge {
+      display: inline-block;
+      border-radius: 4px;
+      padding: 1px 8px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .tsunami-badge--none    { background: rgba(255,255,255,0.1); color: #aaa; }
+    .tsunami-badge--watch   { background: #ff9900; color: #fff; }
+    .tsunami-badge--warning { background: #cc0000; color: #fff; animation: eew-flash 0.8s ease-in-out infinite alternate; }
+
+    /* 発生時刻 */
+    .eq-time {
+      font-size: 0.78rem;
+      color: rgba(255,255,255,0.5);
+      margin-top: 12px;
+    }
+
+    /* ============================================================
+       各地の震度リスト
+    ============================================================ */
+    .points-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .points-item {
+      display: flex;
+      align-items: center;
+      background: var(--bg-card);
+      border-radius: 5px;
+      padding: 6px 12px;
+      border-left: 4px solid transparent;
+    }
+
+    .points-item__scale {
+      font-size: 0.85rem;
+      font-weight: 700;
+      min-width: 64px;
+    }
+
+    .points-item__addr {
+      font-size: 0.9rem;
+      color: var(--color-text);
+    }
+
+    /* 震度別ボーダー色 */
+    .scale-border--10 { border-color: #5a6080; }
+    .scale-border--20 { border-color: #5a6080; }
+    .scale-border--30 { border-color: #6080aa; }
+    .scale-border--40 { border-color: #c8a800; }
+    .scale-border--45 { border-color: #e06000; }
+    .scale-border--50 { border-color: #e06000; }
+    .scale-border--55 { border-color: #cc2000; }
+    .scale-border--60 { border-color: #cc0000; }
+    .scale-border--70 { border-color: #9900cc; }
+
+    /* 震度テキスト色 */
+    .scale-text--10 { color: #8899bb; }
+    .scale-text--20 { color: #8899bb; }
+    .scale-text--30 { color: #88aadd; }
+    .scale-text--40 { color: #e0be00; }
+    .scale-text--45 { color: #ff8800; }
+    .scale-text--50 { color: #ff8800; }
+    .scale-text--55 { color: #ff4400; }
+    .scale-text--60 { color: #ff2200; }
+    .scale-text--70 { color: #dd00ff; }
+
+    /* ============================================================
+       履歴リスト
+    ============================================================ */
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .history-item {
+      display: grid;
+      grid-template-columns: 120px 1fr auto auto;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-card);
+      border-radius: 5px;
+      padding: 7px 12px;
+      font-size: 0.82rem;
+      border-left: 3px solid #1e2540;
+      transition: border-color 0.3s;
+    }
+
+    .history-item:first-child {
+      border-left-color: var(--color-accent);
+    }
+
+    .history-item__time {
+      color: var(--color-mute);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .history-item__name {
+      color: var(--color-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .history-item__scale {
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .history-item__mag {
+      color: var(--color-mute);
+      white-space: nowrap;
+    }
+
+    /* ============================================================
+       接続ステータス表示
+    ============================================================ */
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 0 0;
+      font-size: 0.72rem;
+      color: var(--color-mute);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #444;
+      flex-shrink: 0;
+    }
+
+    .status-dot--connected    { background: #22cc66; box-shadow: 0 0 5px #22cc66; }
+    .status-dot--disconnected { background: #cc3322; }
+
+    /* ============================================================
+       空状態プレースホルダー
+    ============================================================ */
+    .placeholder {
+      text-align: center;
+      color: var(--color-mute);
+      font-size: 0.9rem;
+      padding: 20px 0;
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ヘッダー -->
+  <header class="header">
+    <div class="header__title">緊急地震速報モニター</div>
+    <div class="header__clock" id="clock">--:--:--</div>
+  </header>
+
+  <!-- 接続ステータス（2段階：サーバー接続 / P2P API接続） -->
+  <div class="status-bar">
+    <div class="status-dot" id="statusDot"></div>
+    <span id="statusText">接続中...</span>
+    <span style="margin-left:10px; color:#3a4060;">|</span>
+    <div class="status-dot" id="p2pDot" style="margin-left:6px;"></div>
+    <span id="p2pText">P2P API: 接続中...</span>
+  </div>
+
+  <!-- 最新イベントカード -->
+  <div class="section-label">最新イベント</div>
+  <div class="latest-card latest-card--idle" id="latestCard">
+    <div class="placeholder">地震情報を待機中です（実際の地震が発生すると表示されます）</div>
+  </div>
+
+  <!-- 各地の震度リスト -->
+  <div class="section-label" id="pointsLabel" style="display:none;">各地の震度</div>
+  <div class="points-list" id="pointsList"></div>
+
+  <!-- 過去の地震履歴 -->
+  <div class="section-label">過去の地震履歴</div>
+  <div class="history-list" id="historyList">
+    <div class="placeholder">まだ記録がありません</div>
+  </div>
+
+</div>
+
+<script>
+// ============================================================
+// 震度コード → 日本語表記 変換テーブル
+// ============================================================
+const SCALE_LABEL = {
+  10: '震度1',
+  20: '震度2',
+  30: '震度3',
+  40: '震度4',
+  45: '震度5弱',
+  50: '震度5強',
+  55: '震度6弱',
+  60: '震度6強',
+  70: '震度7',
+};
+
+// 震度コードからカードクラスを決定する
+function getCardClass(maxScale) {
+  if (maxScale >= 55) return 'latest-card--danger';  // 震度6弱以上 → 赤
+  if (maxScale >= 45) return 'latest-card--high';    // 震度5弱以上 → オレンジ
+  if (maxScale >= 40) return 'latest-card--mid';     // 震度4 → 黄色
+  return 'latest-card--low';                          // 震度3以下 → グレー
+}
+
+// 津波情報を日本語ラベル＋バッジクラスに変換する
+function getTsunamiInfo(code) {
+  switch (code) {
+    case 'Warning': return { label: '津波警報',   cls: 'tsunami-badge--warning' };
+    case 'Watch':   return { label: '津波注意報', cls: 'tsunami-badge--watch' };
+    default:        return { label: '津波なし',   cls: 'tsunami-badge--none' };
+  }
+}
+
+// ============================================================
+// 時計の更新（1秒ごと）
+// ============================================================
+function updateClock() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  document.getElementById('clock').textContent =
+    `${now.getFullYear()}/${pad(now.getMonth()+1)}/${pad(now.getDate())} ` +
+    `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ============================================================
+// 履歴データ（最新10件）
+// ============================================================
+const historyItems = [];
+const MAX_HISTORY = 10;
+
+// 履歴リストをDOMに描画する
+function renderHistory() {
+  const el = document.getElementById('historyList');
+  if (historyItems.length === 0) {
+    el.innerHTML = '<div class="placeholder">まだ記録がありません</div>';
+    return;
+  }
+  el.innerHTML = historyItems.map((item, idx) => {
+    const scaleLabel = SCALE_LABEL[item.maxScale] || `震度コード${item.maxScale}`;
+    const scaleClass = `scale-text--${item.maxScale}`;
+    return `
+      <div class="history-item">
+        <div class="history-item__time">${item.time}</div>
+        <div class="history-item__name">${item.name}</div>
+        <div class="history-item__scale ${scaleClass}">${scaleLabel}</div>
+        <div class="history-item__mag">M${item.magnitude}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ============================================================
+// 最新カードの描画
+// ============================================================
+
+// EEW（緊急地震速報 警報）カードを表示する
+function showEEWCard(data) {
+  const card = document.getElementById('latestCard');
+  card.className = 'latest-card latest-card--eew';
+  card.innerHTML = `
+    <div class="eew-label">🚨 緊急地震速報</div>
+    <div class="eew-message">強い揺れに警戒してください</div>
+    <div class="eew-time">${data.time}</div>
+  `;
+
+  // 各地の震度リストを非表示にする
+  document.getElementById('pointsLabel').style.display = 'none';
+  document.getElementById('pointsList').innerHTML = '';
+}
+
+// 地震情報（code 551）カードを表示する
+function showEarthquakeCard(data) {
+  const eq      = data.earthquake;
+  const hypo    = eq.hypocenter;
+  const card    = document.getElementById('latestCard');
+  const cardCls = getCardClass(eq.maxScale);
+  const scaleLbl = SCALE_LABEL[eq.maxScale] || `震度コード${eq.maxScale}`;
+  const tsunami  = getTsunamiInfo(eq.domesticTsunami);
+
+  card.className = `latest-card ${cardCls}`;
+  card.innerHTML = `
+    <div class="eq-header">
+      <div class="eq-name">${hypo.name}</div>
+      <div class="eq-scale-badge">
+        最大震度
+        <span>${scaleLbl}</span>
+      </div>
+    </div>
+    <div class="eq-meta">
+      <div class="eq-meta__item">
+        <span class="eq-meta__label">マグニチュード</span>
+        <span class="eq-meta__value">M ${hypo.magnitude}</span>
+      </div>
+      <div class="eq-meta__item">
+        <span class="eq-meta__label">深さ</span>
+        <span class="eq-meta__value">${hypo.depth} km</span>
+      </div>
+      <div class="eq-meta__item">
+        <span class="eq-meta__label">津波情報</span>
+        <span class="eq-meta__value">
+          <span class="tsunami-badge ${tsunami.cls}">${tsunami.label}</span>
+        </span>
+      </div>
+      <div class="eq-meta__item">
+        <span class="eq-meta__label">座標</span>
+        <span class="eq-meta__value" style="font-size:0.82rem;">
+          N${hypo.latitude.toFixed(1)} E${hypo.longitude.toFixed(1)}
+        </span>
+      </div>
+    </div>
+    <div class="eq-time">発生時刻: ${eq.time}</div>
+  `;
+
+  // 各地の震度リストを描画する
+  const pointsLabel = document.getElementById('pointsLabel');
+  const pointsList  = document.getElementById('pointsList');
+  pointsLabel.style.display = '';
+
+  if (data.points && data.points.length > 0) {
+    pointsList.innerHTML = data.points.map((p) => {
+      const pLabel = SCALE_LABEL[p.scale] || `コード${p.scale}`;
+      return `
+        <div class="points-item scale-border--${p.scale}">
+          <div class="points-item__scale scale-text--${p.scale}">${pLabel}</div>
+          <div class="points-item__addr">${p.addr}</div>
+        </div>
+      `;
+    }).join('');
+  } else {
+    pointsList.innerHTML = '';
+  }
+
+  // 履歴に追加する（id が一致するものが既にあればスキップ）
+  const alreadyInHistory = data.id && historyItems.some((h) => h.id === data.id);
+  if (!alreadyInHistory) {
+    historyItems.unshift({
+      id:        data.id,
+      time:      eq.time,
+      name:      hypo.name,
+      maxScale:  eq.maxScale,
+      magnitude: hypo.magnitude,
+    });
+    if (historyItems.length > MAX_HISTORY) historyItems.pop();
+  }
+  renderHistory();
+}
+
+// ============================================================
+// Socket.IO クライアント
+// ============================================================
+const socket = io();
+
+// サーバーへの接続成功
+socket.on('connect', () => {
+  document.getElementById('statusDot').className    = 'status-dot status-dot--connected';
+  document.getElementById('statusText').textContent = 'サーバー: 接続済';
+  console.log('[Socket.IO] サーバーに接続しました');
+});
+
+// サーバーから切断
+socket.on('disconnect', () => {
+  document.getElementById('statusDot').className    = 'status-dot status-dot--disconnected';
+  document.getElementById('statusText').textContent = 'サーバー: 切断（再接続中）';
+  document.getElementById('p2pDot').className       = 'status-dot';
+  document.getElementById('p2pText').textContent    = 'P2P API: -';
+  console.warn('[Socket.IO] サーバーとの接続が切れました');
+});
+
+// P2P地震情報 API の接続状態通知を受け取る
+// data.connected      : 接続中かどうか
+// data.lastHeartbeat  : 最後に code 555 を受信した UNIX ミリ秒（任意）
+// data.reason         : 切断理由（任意 e.g. 'heartbeat_timeout'）
+socket.on('p2pStatus', (data) => {
+  const dot  = document.getElementById('p2pDot');
+  const text = document.getElementById('p2pText');
+
+  if (data.connected) {
+    dot.className = 'status-dot status-dot--connected';
+
+    // ハートビート（code 555）の最終受信時刻を表示する
+    if (data.lastHeartbeat) {
+      const t = new Date(data.lastHeartbeat);
+      const pad = (n) => String(n).padStart(2, '0');
+      const ts  = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+      text.textContent = `P2P API: 接続済  HB ${ts}`;
+    } else {
+      text.textContent = 'P2P API: 接続済（地震待機中）';
+    }
+  } else {
+    dot.className = 'status-dot status-dot--disconnected';
+    if (data.reason === 'heartbeat_timeout') {
+      text.textContent = 'P2P API: HBタイムアウト（再接続中）';
+    } else {
+      text.textContent = 'P2P API: 切断（再接続中）';
+    }
+  }
+});
+
+// 起動時の履歴一括受信（REST API から取得済みのデータをサーバーから受け取る）
+socket.on('historyLoad', (items) => {
+  console.log(`[履歴] ${items.length} 件の初期履歴を受信`);
+
+  // historyItems をサーバーから受け取ったデータで初期化する
+  // すでにリアルタイムデータが入っていれば先頭に残す
+  const existing = historyItems.slice(); // 現在のリアルタイム分を退避
+  historyItems.length = 0;
+
+  // リアルタイムで追加済みの分を先頭に戻し、続けて履歴を追加
+  existing.forEach((item) => historyItems.push(item));
+
+  items.forEach((item) => {
+    if (!item.earthquake) return;
+    const eq   = item.earthquake;
+    const hypo = eq.hypocenter || {};
+    // 重複（リアルタイムで先に受信済みの id）はスキップ
+    const alreadyExists = historyItems.some((h) => h.id === item.id);
+    if (alreadyExists) return;
+    historyItems.push({
+      id:        item.id,
+      time:      eq.time,
+      name:      hypo.name      || '不明',
+      maxScale:  eq.maxScale,
+      magnitude: hypo.magnitude || '?',
+    });
+  });
+
+  // 最大10件に絞る
+  if (historyItems.length > MAX_HISTORY) historyItems.length = MAX_HISTORY;
+
+  renderHistory();
+
+  // 最新1件をカードにも表示する（まだリアルタイムデータがない場合のみ）
+  const card = document.getElementById('latestCard');
+  if (card.classList.contains('latest-card--idle') && items.length > 0) {
+    showEarthquakeCard(items[0]);
+  }
+});
+
+// 地震イベントの受信
+socket.on('earthquake', (data) => {
+  console.log('[受信]', data);
+
+  // P2P API が接続されていることを示す
+  document.getElementById('p2pDot').className    = 'status-dot status-dot--connected';
+  document.getElementById('p2pText').textContent = 'P2P API: 接続済（地震待機中）';
+
+  if (data.code === 554) {
+    // 緊急地震速報（警報）
+    showEEWCard(data);
+  } else if (data.code === 551) {
+    // 地震情報
+    showEarthquakeCard(data);
+  }
+});
+</script>
+</body>
+</html>
