@@ -60,9 +60,9 @@ function trackId(id) {
 // ============================================================
 // 起動時の履歴取得（REST API）
 // ============================================================
-const HISTORY_API_URL = 'https://api.p2pquake.net/v2/history?codes=551&limit=10';
+const HISTORY_API_URL = 'https://api.p2pquake.net/v2/history?codes=551&limit=20';
 
-// サーバー側で保持する過去の地震履歴（最新10件）
+// サーバー側で保持する過去の地震履歴（最新20件）
 // ブラウザ接続時にまとめて送るためにメモリに保持する
 let cachedHistory = [];
 
@@ -256,9 +256,9 @@ function connectP2P(retryDelay = 3000) {
           .slice()
           .sort((a, b) => b.scale - a.scale),
       };
-      // 先頭に追加して最大10件を維持
+      // 先頭に追加して最大20件を維持
       cachedHistory.unshift(entry);
-      if (cachedHistory.length > 10) cachedHistory.pop();
+      if (cachedHistory.length > 20) cachedHistory.pop();
     }
   });
 

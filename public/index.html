@@ -8,6 +8,10 @@
   <!-- Socket.IO クライアント（CDN） -->
   <script src="/socket.io/socket.io.js"></script>
 
+  <!-- Leaflet.js（地図ライブラリ） -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
   <style>
     /* ============================================================
        リセット・基本スタイル
@@ -360,6 +364,111 @@
       font-size: 0.9rem;
       padding: 20px 0;
     }
+
+    /* ============================================================
+       地震マップ
+    ============================================================ */
+    .map-container {
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid #1e2540;
+      height: 420px;
+      position: relative;
+    }
+
+    #earthquakeMap {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Leaflet の文字色をダークテーマに合わせて上書き */
+    .leaflet-container {
+      background: #0d1220;
+      font-family: var(--font);
+    }
+
+    /* ポップアップ */
+    .leaflet-popup-content-wrapper {
+      background: #1a1f35;
+      color: #e8eaf0;
+      border: 1px solid #2a3060;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.6);
+      border-radius: 6px;
+    }
+
+    .leaflet-popup-tip {
+      background: #1a1f35;
+    }
+
+    .leaflet-popup-close-button {
+      color: #7a8099 !important;
+    }
+
+    /* 最新地震マーカー（パルスアニメーション） */
+    .latest-eq-icon {
+      background: transparent !important;
+      border: none !important;
+    }
+
+    .latest-eq-pulse {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 3px solid currentColor;
+      opacity: 0.95;
+      animation: eq-map-pulse 1.8s ease-in-out infinite;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .latest-eq-pulse::after {
+      content: '';
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.9);
+    }
+
+    @keyframes eq-map-pulse {
+      0%   { box-shadow: 0 0 0 0   rgba(255, 100, 0, 0.75); }
+      70%  { box-shadow: 0 0 0 18px rgba(255, 100, 0, 0); }
+      100% { box-shadow: 0 0 0 0   rgba(255, 100, 0, 0); }
+    }
+
+    /* 凡例 */
+    .map-legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 6px 4px 2px;
+      font-size: 0.72rem;
+      color: var(--color-mute);
+    }
+
+    .map-legend__item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .map-legend__dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.3);
+    }
+
+    .map-legend__dot--latest {
+      width: 16px;
+      height: 16px;
+      animation: eq-map-pulse 1.8s ease-in-out infinite;
+      border-color: rgba(255,255,255,0.5);
+    }
   </style>
 </head>
 <body>
@@ -384,6 +493,38 @@
   <div class="section-label">最新イベント</div>
   <div class="latest-card latest-card--idle" id="latestCard">
     <div class="placeholder">地震情報を待機中です（実際の地震が発生すると表示されます）</div>
+  </div>
+
+  <!-- 地震マップ -->
+  <div class="section-label">震源地マップ（過去20件）</div>
+  <div class="map-container">
+    <div id="earthquakeMap"></div>
+  </div>
+  <div class="map-legend">
+    <div class="map-legend__item">
+      <div class="map-legend__dot map-legend__dot--latest" style="background:#ff5500;"></div>
+      <span>最新地震（パルス表示）</span>
+    </div>
+    <div class="map-legend__item">
+      <div class="map-legend__dot" style="background:#ff8800;"></div>
+      <span>過去の地震（古いほど淡色・小）</span>
+    </div>
+    <div class="map-legend__item">
+      <div class="map-legend__dot" style="background:#dd00ff;"></div>
+      <span>震度7</span>
+    </div>
+    <div class="map-legend__item">
+      <div class="map-legend__dot" style="background:#ff2200;"></div>
+      <span>震度6以上</span>
+    </div>
+    <div class="map-legend__item">
+      <div class="map-legend__dot" style="background:#e0be00;"></div>
+      <span>震度4</span>
+    </div>
+    <div class="map-legend__item">
+      <div class="map-legend__dot" style="background:#4a9eff;"></div>
+      <span>震度3以下</span>
+    </div>
   </div>
 
   <!-- 各地の震度リスト -->
@@ -445,10 +586,10 @@ setInterval(updateClock, 1000);
 updateClock();
 
 // ============================================================
-// 履歴データ（最新10件）
+// 履歴データ（最新20件）
 // ============================================================
 const historyItems = [];
-const MAX_HISTORY = 10;
+const MAX_HISTORY = 20;
 
 // 履歴リストをDOMに描画する
 function renderHistory() {
@@ -469,6 +610,124 @@ function renderHistory() {
       </div>
     `;
   }).join('');
+}
+
+// ============================================================
+// 地震マップ（Leaflet.js）
+// ============================================================
+
+// 震度コード → マーカー塗り色
+function getScaleColor(maxScale) {
+  if (maxScale >= 70) return '#dd00ff';  // 震度7：紫
+  if (maxScale >= 60) return '#ff2200';  // 震度6強：赤
+  if (maxScale >= 55) return '#ff4400';  // 震度6弱：赤橙
+  if (maxScale >= 45) return '#ff8800';  // 震度5強/弱：橙
+  if (maxScale >= 40) return '#e0be00';  // 震度4：黄
+  return '#4a9eff';                       // 震度3以下：青
+}
+
+// 座標が有効かチェック（P2P API は不明時に -200 等を返す）
+function isValidCoord(lat, lng) {
+  return (
+    typeof lat === 'number' && typeof lng === 'number' &&
+    lat >= -90 && lat <= 90 &&
+    lng >= -180 && lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+// Leaflet マップ初期化
+const map = L.map('earthquakeMap', {
+  center: [36.5, 137.0],
+  zoom: 5,
+  zoomControl: true,
+  attributionControl: true,
+});
+
+// ダークテーマのタイルレイヤー（CartoDB Dark Matter）
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution:
+    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' +
+    ' &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  subdomains: 'abcd',
+  maxZoom: 19,
+}).addTo(map);
+
+let mapMarkers = []; // 現在表示中のマーカー一覧
+
+/**
+ * historyItems の内容をもとにマーカーを全て再描画する。
+ * インデックス 0（最新）はパルスアニメーションの divIcon、
+ * それ以降は古いほど小さく淡いサークルマーカーで表示する。
+ */
+function updateMapMarkers() {
+  // 既存マーカーを削除
+  mapMarkers.forEach((m) => map.removeLayer(m));
+  mapMarkers = [];
+
+  let firstValidIdx = -1; // マップをフォーカスする最新地震の添字
+
+  historyItems.forEach((item, idx) => {
+    if (!isValidCoord(item.lat, item.lng)) return;
+
+    const color      = getScaleColor(item.maxScale);
+    const scaleLabel = SCALE_LABEL[item.maxScale] || `震度コード${item.maxScale}`;
+    const popupHtml  = `
+      <div style="min-width:160px; line-height:1.5;">
+        <div style="font-weight:700; font-size:0.95rem;">${item.name}</div>
+        <div style="color:#7a8099; font-size:0.75rem;">${item.time}</div>
+        <div style="margin-top:4px;">最大震度: <strong style="color:${color};">${scaleLabel}</strong></div>
+        <div>マグニチュード: M${item.magnitude}</div>
+      </div>`;
+
+    let marker;
+
+    if (idx === 0) {
+      // ── 最新地震: パルスアニメーション divIcon ──────────────────
+      const icon = L.divIcon({
+        className: 'latest-eq-icon',
+        html: `<div class="latest-eq-pulse" style="background:${color}80; border-color:${color};"></div>`,
+        iconSize:   [36, 36],
+        iconAnchor: [18, 18],
+        popupAnchor:[0, -20],
+      });
+      marker = L.marker([item.lat, item.lng], { icon, zIndexOffset: 1000 })
+        .bindPopup(popupHtml);
+      firstValidIdx = idx;
+    } else {
+      // ── 過去の地震: 古いほど小さく淡いサークルマーカー ──────────
+      const opacity = Math.max(0.20, 0.80 - idx * 0.030);
+      const radius  = idx < 5 ? 9 : idx < 10 ? 7 : 5;
+      marker = L.circleMarker([item.lat, item.lng], {
+        radius,
+        fillColor:   color,
+        color:       '#ffffff',
+        weight:      1,
+        fillOpacity: opacity,
+        opacity:     Math.min(opacity + 0.15, 1),
+      }).bindPopup(popupHtml);
+      if (firstValidIdx < 0) firstValidIdx = idx;
+    }
+
+    marker.addTo(map);
+    mapMarkers.push(marker);
+  });
+
+  // 最新地震の座標へマップをパン（初回のみズームも合わせる）
+  if (firstValidIdx >= 0 && isValidCoord(historyItems[firstValidIdx].lat, historyItems[firstValidIdx].lng)) {
+    const latest = historyItems[firstValidIdx];
+    if (mapMarkers.length === 1) {
+      // マーカーが1件だけの場合はズームしてセンタリング
+      map.setView([latest.lat, latest.lng], 7);
+    } else {
+      // 複数件ある場合は全マーカーが収まるように bounds 調整
+      const validMarkers = mapMarkers.filter((m) => m.getLatLng);
+      if (validMarkers.length > 0) {
+        const group = L.featureGroup(validMarkers);
+        map.fitBounds(group.getBounds().pad(0.15));
+      }
+    }
+  }
 }
 
 // ============================================================
@@ -561,10 +820,13 @@ function showEarthquakeCard(data) {
       name:      hypo.name,
       maxScale:  eq.maxScale,
       magnitude: hypo.magnitude,
+      lat:       hypo.latitude,
+      lng:       hypo.longitude,
     });
     if (historyItems.length > MAX_HISTORY) historyItems.pop();
   }
   renderHistory();
+  updateMapMarkers();
 }
 
 // ============================================================
@@ -643,13 +905,16 @@ socket.on('historyLoad', (items) => {
       name:      hypo.name      || '不明',
       maxScale:  eq.maxScale,
       magnitude: hypo.magnitude || '?',
+      lat:       hypo.latitude,
+      lng:       hypo.longitude,
     });
   });
 
-  // 最大10件に絞る
+  // 最大20件に絞る
   if (historyItems.length > MAX_HISTORY) historyItems.length = MAX_HISTORY;
 
   renderHistory();
+  updateMapMarkers();
 
   // 最新1件をカードにも表示する（まだリアルタイムデータがない場合のみ）
   const card = document.getElementById('latestCard');
