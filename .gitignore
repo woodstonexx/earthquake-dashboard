@@ -1,3 +1,6 @@
 node_modules/
 npm-debug.log*
 .DS_Store
+
+# 自宅の座標や Webhook の URL が入るため、リポジトリには含めない
+config.json

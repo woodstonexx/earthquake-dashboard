@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>緊急地震速報モニター</title>
 
+  <!-- ファビコン（外部ファイルを持たずに済むよう SVG を直接埋め込む） -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a0e1a'/%3E%3Cpath d='M3 18l5 0 3-9 4 16 4-13 3 6 7 0' fill='none' stroke='%23ff3b30' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+
   <!-- Socket.IO クライアント（CDN） -->
   <script src="/socket.io/socket.io.js"></script>
 
@@ -360,6 +363,241 @@
       font-size: 0.9rem;
       padding: 20px 0;
     }
+
+    /* ============================================================
+       自宅パネル（常時表示）
+       自宅の設定と、直近の予測結果をコンパクトに出す
+    ============================================================ */
+    .home-panel {
+      background: var(--bg-card);
+      border: 1px solid #1e2540;
+      border-left: 4px solid #3a4060;
+      border-radius: 8px;
+      padding: 14px 16px;
+      transition: border-color 0.3s, background 0.3s;
+    }
+
+    .home-panel--notice { border-left-color: #c8a800; }
+    .home-panel--alert  { border-left-color: #ff8800; background: #241a10; }
+    .home-panel--danger { border-left-color: #ff2200; background: #2a1010; }
+
+    .home-panel__head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .home-panel__name {
+      font-size: 0.95rem;
+      font-weight: 700;
+    }
+
+    .home-panel__spec {
+      font-size: 0.72rem;
+      color: var(--color-mute);
+    }
+
+    .home-panel__body {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 14px;
+      align-items: center;
+    }
+
+    .home-panel__scale {
+      text-align: center;
+      min-width: 96px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.05);
+    }
+
+    .home-panel__scale-label {
+      font-size: 0.65rem;
+      color: var(--color-mute);
+      letter-spacing: 0.08em;
+    }
+
+    .home-panel__scale-value {
+      font-size: 1.5rem;
+      font-weight: 900;
+      line-height: 1.2;
+    }
+
+    .home-panel__scale-raw {
+      font-size: 0.68rem;
+      color: var(--color-mute);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 項目名と値を2列に並べる。値が長くても行が混ざらないようにする */
+    .home-panel__detail {
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      column-gap: 12px;
+      row-gap: 3px;
+      font-size: 0.8rem;
+      color: #c2c8dc;
+      line-height: 1.5;
+      margin: 0;
+    }
+
+    .home-panel__detail dt {
+      color: var(--color-mute);
+      font-size: 0.72rem;
+      white-space: nowrap;
+      align-self: center;
+    }
+
+    .home-panel__detail dd {
+      margin: 0;
+    }
+
+    /* 画面が狭いときは震度バッジを上に、詳細を下に積む */
+    @media (max-width: 480px) {
+      .home-panel__body {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+    }
+
+    /* ============================================================
+       全画面警報オーバーレイ
+    ============================================================ */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      background: #7a0000;
+      color: #fff;
+    }
+
+    .overlay--visible { display: flex; }
+    .overlay--danger  { background: #8a0000; animation: overlay-flash 0.7s steps(1) infinite; }
+
+    @keyframes overlay-flash {
+      0%, 49%   { background: #8a0000; }
+      50%, 100% { background: #4a0000; }
+    }
+
+    .overlay__title {
+      font-size: clamp(1.6rem, 7vw, 3rem);
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+    }
+
+    .overlay__home {
+      font-size: clamp(0.9rem, 3.5vw, 1.2rem);
+      color: #ffd0d0;
+      margin-bottom: 14px;
+    }
+
+    .overlay__scale {
+      font-size: clamp(3.4rem, 18vw, 7rem);
+      font-weight: 900;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      text-shadow: 0 4px 20px rgba(0,0,0,0.5);
+    }
+
+    .overlay__scale-note {
+      font-size: 0.85rem;
+      color: #ffc0c0;
+      margin-top: 6px;
+    }
+
+    .overlay__countdown {
+      margin-top: 20px;
+      font-size: clamp(1rem, 4vw, 1.3rem);
+      color: #fff;
+    }
+
+    .overlay__countdown-num {
+      font-size: clamp(2.6rem, 14vw, 5rem);
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      display: block;
+    }
+
+    .overlay__meta {
+      margin-top: 22px;
+      font-size: clamp(0.8rem, 3vw, 1rem);
+      color: #ffdddd;
+      line-height: 1.8;
+    }
+
+    .overlay__longperiod {
+      margin-top: 16px;
+      padding: 8px 14px;
+      border: 1px solid rgba(255,255,255,0.5);
+      border-radius: 6px;
+      font-size: 0.85rem;
+      background: rgba(0,0,0,0.25);
+    }
+
+    .overlay__actions {
+      margin-top: 26px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    /* ============================================================
+       ボタン
+    ============================================================ */
+    .btn {
+      font-family: inherit;
+      font-size: 0.82rem;
+      color: var(--color-text);
+      background: #232a44;
+      border: 1px solid #39406a;
+      border-radius: 6px;
+      padding: 7px 14px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .btn:hover { background: #2e3760; }
+
+    .btn--overlay {
+      background: rgba(255,255,255,0.15);
+      border-color: rgba(255,255,255,0.55);
+      color: #fff;
+      font-size: 0.95rem;
+      padding: 10px 22px;
+    }
+
+    .btn--overlay:hover { background: rgba(255,255,255,0.28); }
+
+    .btn--warn {
+      border-color: #7a5a00;
+      background: #2e2510;
+      color: #ffcc44;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 10px;
+    }
+
+    .toolbar__note {
+      font-size: 0.7rem;
+      color: var(--color-mute);
+    }
   </style>
 </head>
 <body>
@@ -378,6 +616,34 @@
     <span style="margin-left:10px; color:#3a4060;">|</span>
     <div class="status-dot" id="p2pDot" style="margin-left:6px;"></div>
     <span id="p2pText">P2P API: 接続中...</span>
+    <span style="margin-left:10px; color:#3a4060;">|</span>
+    <div class="status-dot" id="wolfxDot" style="margin-left:6px;"></div>
+    <span id="wolfxText">Wolfx: -</span>
+  </div>
+
+  <!-- 自宅の揺れ予測（常時表示） -->
+  <div class="section-label">自宅の揺れ予測</div>
+  <div class="home-panel" id="homePanel">
+    <div class="home-panel__head">
+      <span class="home-panel__name" id="homeName">自宅</span>
+      <span class="home-panel__spec" id="homeSpec">設定を読み込み中...</span>
+    </div>
+    <div class="placeholder" id="homeIdle">緊急地震速報を待機中です</div>
+    <div class="home-panel__body" id="homeResult" style="display:none;">
+      <div class="home-panel__scale">
+        <div class="home-panel__scale-label" id="homeScaleLabel">予想震度</div>
+        <div class="home-panel__scale-value" id="homeScaleValue">-</div>
+        <div class="home-panel__scale-raw" id="homeScaleRaw"></div>
+      </div>
+      <dl class="home-panel__detail" id="homeDetail"></dl>
+    </div>
+  </div>
+
+  <!-- 操作 -->
+  <div class="toolbar">
+    <button class="btn" id="enableSoundBtn" type="button">🔔 警報音を有効にする</button>
+    <button class="btn btn--warn" id="testAlertBtn" type="button" style="display:none;">テスト発報</button>
+    <span class="toolbar__note" id="soundNote">ブラウザの制限により、一度クリックしないと音が鳴りません</span>
   </div>
 
   <!-- 最新イベントカード -->
@@ -396,6 +662,29 @@
     <div class="placeholder">まだ記録がありません</div>
   </div>
 
+</div>
+
+<!-- 全画面警報オーバーレイ -->
+<div class="overlay" id="overlay">
+  <div class="overlay__title" id="overlayTitle">緊急地震速報</div>
+  <div class="overlay__home" id="overlayHome"></div>
+
+  <div class="overlay__scale" id="overlayScale">-</div>
+  <div class="overlay__scale-note" id="overlayScaleNote"></div>
+
+  <div class="overlay__countdown" id="overlayCountdown">
+    主要動まで
+    <span class="overlay__countdown-num" id="overlayCountdownNum">--</span>
+    秒
+  </div>
+
+  <div class="overlay__meta" id="overlayMeta"></div>
+  <div class="overlay__longperiod" id="overlayLongPeriod" style="display:none;"></div>
+
+  <div class="overlay__actions">
+    <button class="btn btn--overlay" id="overlayCloseBtn" type="button">閉じる</button>
+    <button class="btn btn--overlay" id="overlayStopBtn" type="button">ブザーを止める</button>
+  </div>
 </div>
 
 <script>
@@ -672,6 +961,364 @@ socket.on('earthquake', (data) => {
   } else if (data.code === 551) {
     // 地震情報
     showEarthquakeCard(data);
+  }
+});
+
+// ============================================================
+// ============================================================
+//  ここから: 自宅の揺れ予測と警報
+// ============================================================
+// ============================================================
+
+// ------------------------------------------------------------
+// 警報音（Web Audio API で生成する）
+//
+// ブラウザは利用者の操作なしに音を鳴らせないため、
+// 「警報音を有効にする」ボタンで AudioContext を起こしておく。
+// Raspberry Pi でキオスク表示する場合も、起動後に一度だけ押せばよい。
+// ------------------------------------------------------------
+let audioCtx = null;
+let soundEnabled = false;
+
+function enableSound() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    audioCtx = new Ctx();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  soundEnabled = true;
+  return true;
+}
+
+/**
+ * 単発のビープ音を鳴らす。
+ * @param {number} freq   周波数（Hz）
+ * @param {number} start  再生開始までの秒数
+ * @param {number} dur    長さ（秒）
+ * @param {number} gain   音量（0〜1）
+ */
+function beep(freq, start, dur, gain = 0.25) {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime + start;
+  const osc = audioCtx.createOscillator();
+  const amp = audioCtx.createGain();
+
+  osc.type = 'square';
+  osc.frequency.setValueAtTime(freq, t0);
+
+  // 立ち上がり／立ち下がりを滑らかにしてノイズを防ぐ
+  amp.gain.setValueAtTime(0, t0);
+  amp.gain.linearRampToValueAtTime(gain, t0 + 0.01);
+  amp.gain.setValueAtTime(gain, t0 + dur - 0.03);
+  amp.gain.linearRampToValueAtTime(0, t0 + dur);
+
+  osc.connect(amp).connect(audioCtx.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.02);
+}
+
+/**
+ * 警報音を鳴らす。レベルが上がるほど回数を増やして急かす。
+ * @param {string} level notice / alert / danger
+ */
+function playAlarm(level) {
+  if (!soundEnabled || !audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+
+  const repeats = level === 'danger' ? 6 : level === 'alert' ? 4 : 2;
+  for (let i = 0; i < repeats; i++) {
+    const t = i * 0.42;
+    beep(880, t, 0.16, 0.3);
+    beep(660, t + 0.19, 0.16, 0.3);
+  }
+}
+
+/** 読み上げる（対応ブラウザのみ）。 */
+function speak(text) {
+  if (!soundEnabled || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ja-JP';
+    u.rate = 1.15;
+    window.speechSynthesis.speak(u);
+  } catch (e) {
+    console.warn('[読み上げ] 失敗:', e);
+  }
+}
+
+// ------------------------------------------------------------
+// 自宅設定の読み込み
+// ------------------------------------------------------------
+let homeConfig = null;
+
+fetch('/api/home')
+  .then((r) => r.json())
+  .then((cfg) => {
+    homeConfig = cfg;
+    document.getElementById('homeName').textContent = cfg.name;
+
+    const b = cfg.building;
+    const basis = cfg.useBuildingIntensity && b.enabled ? '居住階の体感震度で判定' : '地表の震度で判定';
+    document.getElementById('homeSpec').textContent = b.enabled
+      ? `${b.totalFloors}階建て ${b.myFloor}階 / ${basis}`
+      : `高層階補正なし / ${basis}`;
+
+    document.getElementById('homeScaleLabel').textContent =
+      cfg.useBuildingIntensity && b.enabled ? `${b.myFloor}階の予想震度` : '予想震度';
+
+    if (cfg.allowTestAlert) {
+      document.getElementById('testAlertBtn').style.display = '';
+    }
+  })
+  .catch((e) => {
+    console.error('[自宅設定] 読み込み失敗:', e);
+    document.getElementById('homeSpec').textContent = '設定の読み込みに失敗しました';
+  });
+
+// ------------------------------------------------------------
+// 自宅パネルの描画
+// ------------------------------------------------------------
+
+// 現在表示中の警報（カウントダウンの計算に使う）
+let activeAlert = null;
+let countdownTimer = null;
+let overlayHideTimer = null;
+
+/** 数値を丸めて表示用の文字列にする。 */
+const round = (v, digits = 0) => Number(v).toFixed(digits);
+
+function renderHomePanel(result) {
+  const est = result.estimate;
+  const useFloor = homeConfig && homeConfig.useBuildingIntensity && est.building.applied;
+  const scale = result.scale.label;
+
+  const panel = document.getElementById('homePanel');
+  panel.className = `home-panel home-panel--${result.level}`;
+
+  document.getElementById('homeIdle').style.display = 'none';
+  document.getElementById('homeResult').style.display = '';
+
+  const valueEl = document.getElementById('homeScaleValue');
+  valueEl.textContent = scale;
+  valueEl.className = `home-panel__scale-value scale-text--${result.scale.code}`;
+
+  document.getElementById('homeScaleRaw').textContent = `計測震度 ${round(result.intensity, 1)}`;
+
+  const rows = [
+    ['震源', `${result.hypocenterName} M${result.magnitude} 深さ${result.depth}km`],
+    ['震央距離', `${round(est.epicentralDistanceKm)}km（${est.bearingLabel}の方角）`],
+    ['地表の震度', `${est.groundScale.label}（計測震度 ${round(est.groundIntensity, 1)}）`],
+  ];
+
+  if (est.building.applied) {
+    const lp = est.building.longPeriodFactor > 1.01
+      ? `、うち長周期の上乗せ ${round(est.building.longPeriodFactor, 2)}倍`
+      : '';
+    rows.push([
+      `${est.building.floor}階の増幅`,
+      `約${round(est.building.amplification, 2)}倍（建物周期 約${round(est.building.periodSec, 1)}秒${lp}）`,
+    ]);
+  }
+  if (est.longPeriodClass && est.longPeriodClass.class >= 1) {
+    rows.push(['長周期地震動', `${est.longPeriodClass.label}（目安）`]);
+  }
+  rows.push(['情報', `${result.source} 第${result.serial ?? '?'}報 ${result.isWarn ? '警報' : '予報'}`]);
+
+  document.getElementById('homeDetail').innerHTML = rows
+    .map(([dt, dd]) => `<dt>${dt}</dt><dd>${dd}</dd>`)
+    .join('');
+}
+
+function resetHomePanel() {
+  document.getElementById('homePanel').className = 'home-panel';
+  document.getElementById('homeIdle').style.display = '';
+  document.getElementById('homeResult').style.display = 'none';
+}
+
+// ------------------------------------------------------------
+// 全画面警報オーバーレイ
+// ------------------------------------------------------------
+
+function showOverlay(result) {
+  const est = result.estimate;
+  const overlay = document.getElementById('overlay');
+
+  overlay.className = `overlay overlay--visible${result.level === 'danger' ? ' overlay--danger' : ''}`;
+
+  document.getElementById('overlayTitle').textContent =
+    result.level === 'danger' ? '緊急地震速報 — 強い揺れ' : '緊急地震速報';
+
+  document.getElementById('overlayHome').textContent =
+    est.building.applied
+      ? `${result.homeName}（${est.building.floor}階）の予想`
+      : `${result.homeName}の予想`;
+
+  const scaleEl = document.getElementById('overlayScale');
+  scaleEl.textContent = result.scale.label;
+
+  document.getElementById('overlayScaleNote').textContent =
+    est.building.applied
+      ? `地表 ${est.groundScale.label} → ${est.building.floor}階では約${round(est.building.amplification, 1)}倍`
+      : `計測震度 ${round(result.intensity, 1)}`;
+
+  document.getElementById('overlayMeta').innerHTML = [
+    `震源: ${result.hypocenterName}　M${result.magnitude}　深さ ${result.depth}km`,
+    `震央距離 約${round(est.epicentralDistanceKm)}km（${est.bearingLabel}の方角）`,
+  ].join('<br>');
+
+  const lp = document.getElementById('overlayLongPeriod');
+  if (est.longPeriodClass && est.longPeriodClass.class >= 2) {
+    lp.style.display = '';
+    lp.textContent = `長周期地震動 ${est.longPeriodClass.label}（目安） — 大きくゆっくりした揺れが長く続くおそれ`;
+  } else {
+    lp.style.display = 'none';
+  }
+
+  // 主要動到達から1分後に自動で閉じる（最低でも30秒は表示する）
+  const holdMs = Math.max(30000, (Math.max(0, est.secondsUntilS || 0) + 60) * 1000);
+  clearTimeout(overlayHideTimer);
+  overlayHideTimer = setTimeout(hideOverlay, holdMs);
+}
+
+function hideOverlay() {
+  clearTimeout(overlayHideTimer);
+  document.getElementById('overlay').className = 'overlay';
+}
+
+/**
+ * 主要動到達までのカウントダウンを更新する。
+ *
+ * サーバーとブラウザの時計がずれていても正しく数えられるよう、
+ * 「サーバーが計算した残り秒数」から「受信してからの経過時間」を引く方式にしている。
+ */
+function updateCountdown() {
+  if (!activeAlert) return;
+
+  const wrap = document.getElementById('overlayCountdown');
+  const base = activeAlert.estimate.secondsUntilS;
+
+  if (!Number.isFinite(base)) {
+    wrap.textContent = '主要動の到達時刻は不明です';
+    return;
+  }
+
+  const elapsed = (Date.now() - activeAlert.clientReceivedAt) / 1000;
+  const remain = base - elapsed;
+
+  wrap.innerHTML = remain > 0
+    ? `主要動まで<span class="overlay__countdown-num">${Math.ceil(remain)}</span>秒`
+    : `<span class="overlay__countdown-num">到達</span>主要動到達から ${Math.floor(-remain)} 秒`;
+}
+
+// ------------------------------------------------------------
+// Socket.IO: 自宅警報イベント
+// ------------------------------------------------------------
+
+socket.on('homeAlert', (result) => {
+  console.log('[自宅警報]', result);
+
+  activeAlert = { ...result, clientReceivedAt: Date.now() };
+  renderHomePanel(result);
+
+  // 「注意」レベルはパネルの色が変わるだけ。画面と音は「警戒」以上で作動させる
+  if (result.level === 'alert' || result.level === 'danger') {
+    showOverlay(result);
+    playAlarm(result.level);
+
+    const est = result.estimate;
+    const sec = Number.isFinite(est.secondsUntilS) ? Math.max(0, Math.round(est.secondsUntilS)) : null;
+    speak(
+      `緊急地震速報。${result.homeName}の予想は${result.scale.label}。` +
+      (sec === null ? '' : `主要動まで約${sec}秒。`)
+    );
+
+    clearInterval(countdownTimer);
+    updateCountdown();
+    countdownTimer = setInterval(updateCountdown, 200);
+  }
+});
+
+socket.on('homeAlertClear', (data) => {
+  console.log('[自宅警報] 解除:', data);
+  activeAlert = null;
+  clearInterval(countdownTimer);
+  hideOverlay();
+  resetHomePanel();
+});
+
+// Wolfx（予報も受信するデータソース）の接続状態
+socket.on('wolfxStatus', (data) => {
+  const dot  = document.getElementById('wolfxDot');
+  const text = document.getElementById('wolfxText');
+
+  if (data.enabled === false) {
+    dot.className = 'status-dot';
+    text.textContent = 'Wolfx: 無効';
+    return;
+  }
+
+  if (data.connected) {
+    dot.className = 'status-dot status-dot--connected';
+    if (data.lastHeartbeat) {
+      const t = new Date(data.lastHeartbeat);
+      const pad = (n) => String(n).padStart(2, '0');
+      text.textContent = `Wolfx: 接続済  HB ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+    } else {
+      text.textContent = 'Wolfx: 接続済';
+    }
+  } else {
+    dot.className = 'status-dot status-dot--disconnected';
+    text.textContent = 'Wolfx: 切断（再接続中）';
+  }
+});
+
+// ------------------------------------------------------------
+// ボタンの処理
+// ------------------------------------------------------------
+
+document.getElementById('enableSoundBtn').addEventListener('click', () => {
+  if (enableSound()) {
+    document.getElementById('enableSoundBtn').textContent = '🔔 警報音: 有効';
+    document.getElementById('soundNote').textContent = 'テスト再生しました';
+    playAlarm('notice');
+  } else {
+    document.getElementById('soundNote').textContent = 'このブラウザでは音を再生できません';
+  }
+});
+
+document.getElementById('testAlertBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('testAlertBtn');
+  btn.disabled = true;
+  btn.textContent = '発報中...';
+  try {
+    const res = await fetch('/api/test-alert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const json = await res.json();
+    if (!json.ok) console.error('[テスト] 失敗:', json.error);
+  } catch (e) {
+    console.error('[テスト] 失敗:', e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'テスト発報';
+  }
+});
+
+document.getElementById('overlayCloseBtn').addEventListener('click', () => {
+  clearInterval(countdownTimer);
+  hideOverlay();
+});
+
+document.getElementById('overlayStopBtn').addEventListener('click', async () => {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  try {
+    await fetch('/api/stop-alert', { method: 'POST' });
+  } catch (e) {
+    console.error('[停止] 失敗:', e);
   }
 });
 </script>

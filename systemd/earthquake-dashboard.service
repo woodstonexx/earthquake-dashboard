@@ -1,0 +1,55 @@
+[Unit]
+Description=緊急地震速報ダッシュボード + 自宅警報
+Documentation=https://github.com/woodstonexx/earthquake-dashboard
+# ネットワークが実際につながってから起動する（起動直後の接続失敗を避ける）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# --- 実行ユーザー ---
+# GPIO を使う場合は gpio グループに入れておく:
+#   sudo usermod -aG gpio pi
+User=pi
+Group=pi
+SupplementaryGroups=gpio audio
+
+# --- 実行内容 ---
+WorkingDirectory=/home/pi/earthquake-dashboard
+ExecStart=/usr/bin/node /home/pi/earthquake-dashboard/server.js
+
+# 日本時間の前提で動くのでタイムゾーンを明示しておく
+Environment=TZ=Asia/Tokyo
+Environment=NODE_ENV=production
+
+# 設定ファイルの場所を変えたい場合
+#Environment=EEW_CONFIG=/etc/earthquake-dashboard/config.json
+
+# --- 再起動ポリシー ---
+# 落ちても必ず立ち上げ直す。地震はいつ来るか分からないため。
+Restart=always
+RestartSec=5
+
+# 短時間に何度も落ちても諦めずに再試行し続ける
+StartLimitIntervalSec=0
+
+# 停止時に GPIO を落とす処理を通したいので、SIGTERM を送って待つ
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# --- ログ ---
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=eew
+
+# --- 最低限のサンドボックス ---
+# GPIO や音声デバイスを使うため、デバイスへのアクセスは残している
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/pi/earthquake-dashboard
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,81 @@
+{
+  "home": {
+    "name": "自宅",
+
+    "latitude": 35.6812,
+    "longitude": 139.7671,
+
+    "vs30": 200,
+    "arv": null,
+
+    "building": {
+      "enabled": true,
+      "totalFloors": 30,
+      "myFloor": 25,
+      "floorHeightM": 3.0,
+      "structure": "rc",
+      "topAmplification": 2.5,
+      "longPeriod": true,
+      "longPeriodMaxGain": 1.2
+    }
+  },
+
+  "alert": {
+    "useBuildingIntensity": true,
+    "noticeIntensity": 2.5,
+    "alertIntensity": 3.5,
+    "dangerIntensity": 4.5,
+    "minMagnitude": 3.5,
+    "safetyMargin": 0.3,
+    "faultType": "crustal",
+    "faultExtentCorrection": true,
+    "includeTraining": false,
+    "reAlertOnEscalation": true,
+    "escalationStepIntensity": 0.5,
+    "cooldownSec": 8,
+
+    "sound": {
+      "enabled": false,
+      "command": "aplay",
+      "args": ["/usr/share/sounds/alsa/Front_Center.wav"]
+    },
+
+    "speech": {
+      "enabled": false,
+      "command": "espeak-ng",
+      "args": ["-v", "ja", "-s", "150", "{{text}}"]
+    },
+
+    "gpio": {
+      "enabled": false,
+      "durationSec": 10,
+      "onCommand": "gpioset",
+      "onArgs": ["gpiochip0", "17=1", "27=1"],
+      "offCommand": "gpioset",
+      "offArgs": ["gpiochip0", "17=0", "27=0"]
+    },
+
+    "webhook": {
+      "enabled": false,
+      "url": "https://ntfy.sh/your-private-topic-name",
+      "method": "POST",
+      "contentType": "text/plain",
+      "headers": {
+        "Title": "EEW",
+        "Priority": "urgent",
+        "Tags": "rotating_light"
+      },
+      "timeoutMs": 4000
+    }
+  },
+
+  "sources": {
+    "p2p": true,
+    "wolfx": true
+  },
+
+  "server": {
+    "port": 3000,
+    "allowTestAlert": true
+  }
+}

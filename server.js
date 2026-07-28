@@ -1,11 +1,18 @@
 'use strict';
 
 // ============================================================
-// 緊急地震速報ダッシュボード - サーバー（P2P地震情報 API 実接続版）
-// P2P地震情報 WebSocket API からリアルタイムデータを受信し、
-// Socket.IO でブラウザへ中継する
+// 緊急地震速報ダッシュボード + 自宅警報 - サーバー
 //
-// 受信する code の種類:
+// 二つのデータソースから緊急地震速報を受け取り、
+//   1. ダッシュボードへ中継する（従来機能）
+//   2. 自宅地点の予想震度を計算し、揺れそうなら警報を出す（本機能）
+// の両方を行う。
+//
+// データソース:
+//   P2P地震情報 JSON API v2  … 地震情報(551) と 緊急地震速報 警報(556)
+//   Wolfx Open API jma_eew   … 緊急地震速報（予報・警報の両方）
+//
+// P2P の受信 code:
 //   551 : 地震情報（気象庁発表）
 //   552 : 津波予報
 //   554 : 緊急地震速報 検出（チャイム相当）
@@ -18,15 +25,52 @@
 const express    = require('express');
 const http       = require('http');
 const https      = require('https');
+const path       = require('path');
 const { Server } = require('socket.io');
 const WebSocket  = require('ws');
+
+const configLoader = require('./config');
+const { HomeAlertEvaluator } = require('./lib/evaluator');
+const { Notifier } = require('./lib/notifier');
+const { WolfxClient } = require('./lib/wolfx');
+const eewParser = require('./lib/eew');
+
+// ============================================================
+// 設定の読み込み
+//   ここで落ちる場合は config.json の内容に問題がある。
+//   自宅の座標が間違ったまま動き続けるより、起動時に気づけた方がよい。
+// ============================================================
+let loaded;
+try {
+  loaded = configLoader.load();
+} catch (e) {
+  console.error('========================================');
+  console.error(' 設定の読み込みに失敗しました');
+  console.error('========================================');
+  console.error(e.message);
+  console.error('');
+  console.error('config.example.json をコピーして config.json を作り、');
+  console.error('自宅の緯度・経度と階数を設定してください。');
+  process.exit(1);
+}
+
+const CONFIG = loaded.config;
+
+if (loaded.usingExample) {
+  console.warn('[設定] config.json が見つからないため config.example.json を使用しています。');
+  console.warn('[設定] 自宅の座標がサンプル値のままです。必ず config.json を作成してください。');
+}
+loaded.warnings.forEach((w) => console.warn(`[設定] 注意: ${w}`));
+
+const evaluator = new HomeAlertEvaluator(CONFIG);
+const notifier  = new Notifier(CONFIG);
 
 const app    = express();
 const server = http.createServer(app);
 const io     = new Server(server);
 
-// 静的ファイルの配信（public/ ディレクトリ）
-app.use(express.static('public'));
+app.use(express.json({ limit: '32kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // ============================================================
 // P2P地震情報 WebSocket API の設定
@@ -55,6 +99,106 @@ function trackId(id) {
     receivedIds.delete(oldest);
   }
   receivedIds.add(id);
+}
+
+// ============================================================
+// 自宅警報の処理
+// ============================================================
+
+// 直近の評価結果（ブラウザ接続時に現在の状況を渡すため保持する）
+let lastHomeAlert = null;
+
+// 警報表示を自動で引っ込めるまでの時間
+const HOME_ALERT_TTL_MS = 3 * 60 * 1000;
+
+// 主要動が通過してからこの時間を過ぎた警報は、あとから開いた画面には出さない
+const HOME_ALERT_REPLAY_GRACE_MS = 60 * 1000;
+
+/**
+ * あとから接続してきた画面へ再送する警報を組み立てる。
+ *
+ * 揺れがとっくに収まっているのに全画面警報が出ると、
+ * 今まさに来ているのか過ぎたのかが分からず紛らわしい。
+ * 主要動の到達から1分以上経っていれば再送しない。
+ *
+ * @returns {object|null} 再送するものが無ければ null
+ */
+function buildHomeAlertReplay(alert, now) {
+  if (!alert) return null;
+
+  const elapsedMs = now - alert.receivedAt;
+  if (elapsedMs >= HOME_ALERT_TTL_MS) return null;
+
+  const est = alert.estimate;
+  const elapsedSec = elapsedMs / 1000;
+
+  const secondsUntilS = est.secondsUntilS === null ? null : est.secondsUntilS - elapsedSec;
+  const stillRelevant = secondsUntilS === null
+    ? elapsedMs < HOME_ALERT_REPLAY_GRACE_MS
+    : secondsUntilS > -HOME_ALERT_REPLAY_GRACE_MS / 1000;
+
+  if (!stillRelevant) return null;
+
+  return {
+    ...alert,
+    replay: true,
+    estimate: {
+      ...est,
+      secondsUntilS,
+      secondsUntilP: est.secondsUntilP === null ? null : est.secondsUntilP - elapsedSec,
+    },
+  };
+}
+
+/**
+ * 正規化済み EEW を評価し、必要なら警報を出す。
+ * P2P からも Wolfx からもここへ集約する。
+ */
+async function handleEEW(eew) {
+  const result = evaluator.evaluate(eew);
+
+  // --- 取消報 ---
+  if (result.cancelled) {
+    console.log(`[自宅判定] 取消報を受信しました (eventId: ${eew.eventId})`);
+    lastHomeAlert = null;
+    io.emit('homeAlertClear', { eventId: eew.eventId, reason: 'cancelled' });
+    await notifier.stopGpio();
+    return result;
+  }
+
+  // --- 判定対象外 ---
+  if (result.skipped) {
+    console.log(
+      `[自宅判定] 対象外 (${result.skipReason}) ` +
+      `source=${eew.source} eventId=${eew.eventId} M=${eew.magnitude ?? '?'}`
+    );
+    return result;
+  }
+
+  const est = result.estimate;
+  const sec = Number.isFinite(est.secondsUntilS) ? Math.round(est.secondsUntilS) : null;
+  console.log(
+    `[自宅判定] ${eew.source} 第${result.serial ?? '?'}報 ` +
+    `${result.hypocenterName} M${result.magnitude} 深さ${result.depth}km / ` +
+    `震央距離 ${est.epicentralDistanceKm.toFixed(0)}km / ` +
+    `地表 ${est.groundScale.label}(${est.groundIntensity.toFixed(2)}) → ` +
+    `居住階 ${est.floorScale.label}(${est.floorIntensity.toFixed(2)}) / ` +
+    `主要動まで ${sec === null ? '不明' : `${sec}秒`} / ` +
+    `レベル=${result.level} 発報=${result.shouldNotify}(${result.notifyReason})`
+  );
+
+  // レベルが none 以外なら、鳴らさない場合でも画面には出す
+  if (result.level !== 'none') {
+    lastHomeAlert = { ...result, receivedAt: Date.now() };
+    io.emit('homeAlert', result);
+  }
+
+  if (result.shouldNotify) {
+    const { message, summary } = await notifier.fire(result);
+    io.emit('homeAlertSpoken', { eventId: result.eventId, message, summary });
+  }
+
+  return result;
 }
 
 // ============================================================
@@ -104,7 +248,7 @@ function fetchHistory() {
 }
 
 // ============================================================
-// 接続管理
+// 接続管理（P2P地震情報）
 // ============================================================
 let p2pWs               = null;   // WebSocket インスタンス
 let reconnectTimer      = null;   // 切断後の再接続タイマー
@@ -219,11 +363,11 @@ function connectP2P(retryDelay = 3000) {
 
     // ログ出力
     if (code === 554) {
-      console.log(`[P2P] code 554 受信: 緊急地震速報 検出`);
+      console.log('[P2P] code 554 受信: 緊急地震速報 検出');
     } else if (code === 556) {
       const hypo = data.earthquake && data.earthquake.hypocenter;
       console.log(
-        `[P2P] code 556 受信: 緊急地震速報 警報` +
+        '[P2P] code 556 受信: 緊急地震速報 警報' +
         ` 震央: ${hypo ? hypo.name : '不明'}` +
         ` M${hypo ? hypo.magnitude : '?'}`
       );
@@ -234,6 +378,16 @@ function connectP2P(retryDelay = 3000) {
         ` M${hypo ? hypo.magnitude : '?'}` +
         ` 最大震度コード: ${data.earthquake ? data.earthquake.maxScale : '?'}`
       );
+    }
+
+    // ------ 自宅の揺れを判定する（code 556 のみ） ------
+    if (code === 556 && CONFIG.sources.p2p) {
+      const normalized = eewParser.fromP2P(data);
+      if (normalized) {
+        handleEEW(normalized).catch((e) => {
+          console.error('[自宅判定] 処理中にエラー:', e.message);
+        });
+      }
     }
 
     // ブラウザへ中継
@@ -288,6 +442,124 @@ function connectP2P(retryDelay = 3000) {
 }
 
 // ============================================================
+// Wolfx（予報を含む緊急地震速報）
+// ============================================================
+let wolfxClient = null;
+
+function connectWolfx() {
+  wolfxClient = new WolfxClient();
+
+  wolfxClient.on('open', () => {
+    io.emit('wolfxStatus', { connected: true });
+  });
+
+  wolfxClient.on('close', () => {
+    io.emit('wolfxStatus', { connected: false });
+  });
+
+  wolfxClient.on('heartbeat', (at) => {
+    io.emit('wolfxStatus', { connected: true, lastHeartbeat: at });
+  });
+
+  wolfxClient.on('eew', (data) => {
+    const normalized = eewParser.fromWolfx(data);
+    if (!normalized) return;
+
+    console.log(
+      `[Wolfx] EEW 受信: ${normalized.hypocenterName} M${normalized.magnitude}` +
+      ` 第${normalized.serial ?? '?'}報` +
+      ` ${normalized.isWarn ? '警報' : '予報'}${normalized.isFinal ? '(最終)' : ''}`
+    );
+
+    handleEEW(normalized).catch((e) => {
+      console.error('[自宅判定] 処理中にエラー:', e.message);
+    });
+  });
+
+  wolfxClient.connect();
+}
+
+// ============================================================
+// HTTP API
+// ============================================================
+
+// 自宅設定の要約をブラウザへ渡す（画面のヘッダー表示に使う）
+app.get('/api/home', (req, res) => {
+  const b = CONFIG.home.building;
+  res.json({
+    name: CONFIG.home.name,
+    building: b.enabled
+      ? { enabled: true, myFloor: b.myFloor, totalFloors: b.totalFloors, structure: b.structure }
+      : { enabled: false },
+    thresholds: {
+      notice: CONFIG.alert.noticeIntensity,
+      alert:  CONFIG.alert.alertIntensity,
+      danger: CONFIG.alert.dangerIntensity,
+    },
+    useBuildingIntensity: CONFIG.alert.useBuildingIntensity,
+    sources: CONFIG.sources,
+    allowTestAlert: CONFIG.server.allowTestAlert,
+  });
+});
+
+/**
+ * 動作確認用のテスト発報。
+ * 実際の地震を待たずに、警報の音・ブザー・画面表示を一通り確認できる。
+ * 本番運用で誤って叩かれないよう config.server.allowTestAlert で無効にできる。
+ */
+app.post('/api/test-alert', async (req, res) => {
+  if (!CONFIG.server.allowTestAlert) {
+    res.status(403).json({ error: 'テスト発報は config.server.allowTestAlert で無効化されています。' });
+    return;
+  }
+
+  const body = req.body || {};
+  const magnitude = Number.isFinite(body.magnitude) ? body.magnitude : 7.0;
+  const depth     = Number.isFinite(body.depth) ? body.depth : 20;
+  // 指定がなければ自宅の北 80km を震央にする（緯度1度 ≒ 111km）
+  const latitude  = Number.isFinite(body.latitude)  ? body.latitude  : CONFIG.home.latitude + 80 / 111;
+  const longitude = Number.isFinite(body.longitude) ? body.longitude : CONFIG.home.longitude;
+
+  const testEew = {
+    source: 'test',
+    eventId: `TEST-${Date.now()}`,
+    serial: 1,
+    hypocenterName: body.hypocenterName || 'テスト震源',
+    latitude,
+    longitude,
+    depth,
+    magnitude,
+    // 主要動到達までのカウントダウンも確認できるよう「今」発生したことにする
+    originTime: new Date(),
+    announcedTime: new Date(),
+    isWarn: true,
+    isFinal: false,
+    isCancel: false,
+    isTraining: false,
+    isAssumption: false,
+    maxIntensityLabel: null,
+    raw: { test: true },
+  };
+
+  console.log('[テスト] テスト発報を実行します');
+  try {
+    const result = await handleEEW(testEew);
+    res.json({ ok: true, result });
+  } catch (e) {
+    console.error('[テスト] 発報中にエラー:', e.message);
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/** 鳴りっぱなしのブザーを止める。 */
+app.post('/api/stop-alert', async (req, res) => {
+  await notifier.stopGpio();
+  lastHomeAlert = null;
+  io.emit('homeAlertClear', { reason: 'manual' });
+  res.json({ ok: true });
+});
+
+// ============================================================
 // Socket.IO 接続処理
 // ============================================================
 io.on('connection', (socket) => {
@@ -299,6 +571,20 @@ io.on('connection', (socket) => {
     connected: isConnected,
     lastHeartbeat: lastHeartbeatAt,
   });
+
+  socket.emit('wolfxStatus', {
+    enabled: CONFIG.sources.wolfx,
+    connected: Boolean(wolfxClient && wolfxClient.connected),
+    lastHeartbeat: wolfxClient ? wolfxClient.lastHeartbeatAt : null,
+  });
+
+  // 進行中の警報があれば、あとから開いた画面にも反映する。
+  // カウントダウンはブラウザ側で「受信してからの経過時間」を引いて表示するため、
+  // 送る前に、評価してから今までに経過したぶんを差し引いておく。
+  const replay = buildHomeAlertReplay(lastHomeAlert, Date.now());
+  if (replay) {
+    socket.emit('homeAlert', replay);
+  }
 
   // 起動時に取得済みの履歴をまとめて送信する（空の画面を防ぐ）
   if (cachedHistory.length > 0) {
@@ -312,22 +598,70 @@ io.on('connection', (socket) => {
 });
 
 // ============================================================
+// 終了処理
+//   停止時に GPIO を確実に落とす（ブザーが鳴りっぱなしになるのを防ぐ）
+// ============================================================
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n[終了] ${signal} を受信しました。停止します...`);
+
+  if (wolfxClient) wolfxClient.stop();
+  if (p2pWs) p2pWs.close();
+  clearTimeout(reconnectTimer);
+  clearTimeout(proactiveTimer);
+  clearTimeout(heartbeatTimer);
+
+  await notifier.stopGpio();
+  server.close(() => process.exit(0));
+
+  // ソケットが残っていても一定時間で強制終了する
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+
+process.on('SIGINT',  () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// ============================================================
 // サーバー起動
 // ============================================================
-const PORT = process.env.PORT || 3000;
+const PORT = CONFIG.server.port;
 server.listen(PORT, () => {
-  console.log(`========================================`);
-  console.log(` 緊急地震速報ダッシュボード サーバー起動`);
+  const b = CONFIG.home.building;
+  console.log('========================================');
+  console.log(' 緊急地震速報ダッシュボード + 自宅警報');
+  console.log('========================================');
   console.log(` URL: http://localhost:${PORT}`);
-  console.log(` データソース: P2P地震情報 WebSocket API`);
-  console.log(`  死活監視: code 555（ピア数）を利用`);
-  console.log(`  ハートビートタイムアウト: ${HEARTBEAT_TIMEOUT_MS / 60000}分`);
-  console.log(`  プロアクティブ再接続: ${PROACTIVE_RECONNECT_MS / 60000}分ごと`);
-  console.log(`========================================`);
+  console.log(` 設定ファイル: ${loaded.path}`);
+  console.log(` 自宅: ${CONFIG.home.name} (${CONFIG.home.latitude}, ${CONFIG.home.longitude})`);
+  if (b.enabled) {
+    console.log(` 建物: ${b.totalFloors}階建て ${b.structure.toUpperCase()}造 / 居住 ${b.myFloor}階`);
+  } else {
+    console.log(' 建物: 高層階補正なし（地表の震度で判定）');
+  }
+  console.log(
+    ` しきい値: 注意 ${CONFIG.alert.noticeIntensity} /` +
+    ` 警戒 ${CONFIG.alert.alertIntensity} /` +
+    ` 危険 ${CONFIG.alert.dangerIntensity} （計測震度）`
+  );
+  console.log(` 判定基準: ${CONFIG.alert.useBuildingIntensity ? '居住階の体感震度' : '地表の震度'}`);
+  console.log(' データソース:');
+  console.log(`   P2P地震情報 (警報のみ): ${CONFIG.sources.p2p ? '有効' : '無効'}`);
+  console.log(`   Wolfx (予報も受信)    : ${CONFIG.sources.wolfx ? '有効' : '無効'}`);
+  console.log(' 警報出力:');
+  console.log(`   サウンド: ${CONFIG.alert.sound.enabled ? CONFIG.alert.sound.command : '無効'}`);
+  console.log(`   読み上げ: ${CONFIG.alert.speech.enabled ? CONFIG.alert.speech.command : '無効'}`);
+  console.log(`   GPIO    : ${CONFIG.alert.gpio.enabled ? CONFIG.alert.gpio.onCommand : '無効'}`);
+  console.log(`   Webhook : ${CONFIG.alert.webhook.enabled ? CONFIG.alert.webhook.url : '無効'}`);
+  console.log('========================================');
 
   // 起動時に REST API から過去の地震履歴を取得する
   fetchHistory();
 
-  // サーバー起動後すぐに P2P API へ接続開始
+  // データソースへ接続する
   connectP2P();
+  if (CONFIG.sources.wolfx) {
+    connectWolfx();
+  }
 });

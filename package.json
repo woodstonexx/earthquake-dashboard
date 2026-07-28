@@ -1,14 +1,19 @@
 {
   "name": "earthquake-dashboard",
-  "version": "1.0.0",
-  "description": "緊急地震速報ダッシュボード（モック）",
+  "version": "2.0.0",
+  "description": "緊急地震速報ダッシュボード + 自宅（マンション高層階）向け警報",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "simulate": "node scripts/simulate.js"
   },
   "dependencies": {
     "express": "^4.18.2",
     "socket.io": "^4.7.2",
     "ws": "^8.19.0"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }
